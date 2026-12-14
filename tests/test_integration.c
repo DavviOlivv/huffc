@@ -193,6 +193,15 @@ static int test_roundtrip_padding_boundaries(void) {
     return 0;
 }
 
+static int expect_decompress_error(const uint8_t *buf, size_t len,
+                                   HuffStatus expected) {
+    ASSERT_EQ_INT(0, write_buffer_to_file(TEST_HUFF_PATH, buf, len));
+    ASSERT_EQ_INT(expected,
+                  huff_decompress_file(TEST_HUFF_PATH, TEST_OUT_PATH, NULL));
+    ASSERT_TRUE(!file_exists(TEST_OUT_PATH));
+    return 0;
+}
+
 static int test_error_and_corruption_cases(void) {
     cleanup_temp_files();
 
@@ -227,38 +236,26 @@ static int test_error_and_corruption_cases(void) {
 
     /* Corrupted magic */
     archive[0] = (uint8_t)'X';
-    ASSERT_EQ_INT(0, write_buffer_to_file(TEST_HUFF_PATH, archive, archive_len));
-    ASSERT_EQ_INT(HUFF_ERR_BAD_MAGIC,
-                  huff_decompress_file(TEST_HUFF_PATH, TEST_OUT_PATH, NULL));
-    ASSERT_TRUE(!file_exists(TEST_OUT_PATH));
+    ASSERT_EQ_INT(0, expect_decompress_error(archive, archive_len, HUFF_ERR_BAD_MAGIC));
     archive[0] = (uint8_t)'H';
 
     /* Unsupported version */
     archive[4] = 2U;
-    ASSERT_EQ_INT(0, write_buffer_to_file(TEST_HUFF_PATH, archive, archive_len));
-    ASSERT_EQ_INT(HUFF_ERR_UNSUPPORTED_VERSION,
-                  huff_decompress_file(TEST_HUFF_PATH, TEST_OUT_PATH, NULL));
-    ASSERT_TRUE(!file_exists(TEST_OUT_PATH));
+    ASSERT_EQ_INT(0, expect_decompress_error(archive, archive_len,
+                                             HUFF_ERR_UNSUPPORTED_VERSION));
     archive[4] = 1U;
 
     /* Truncated header */
-    ASSERT_EQ_INT(0, write_buffer_to_file(TEST_HUFF_PATH, archive, 10U));
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_HEADER,
-                  huff_decompress_file(TEST_HUFF_PATH, TEST_OUT_PATH, NULL));
-    ASSERT_TRUE(!file_exists(TEST_OUT_PATH));
+    ASSERT_EQ_INT(0, expect_decompress_error(archive, 10U, HUFF_ERR_CORRUPT_HEADER));
 
     /* Truncated payload */
-    ASSERT_EQ_INT(0, write_buffer_to_file(TEST_HUFF_PATH, archive, archive_len - 1U));
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_STREAM,
-                  huff_decompress_file(TEST_HUFF_PATH, TEST_OUT_PATH, NULL));
-    ASSERT_TRUE(!file_exists(TEST_OUT_PATH));
+    ASSERT_EQ_INT(0, expect_decompress_error(archive, archive_len - 1U,
+                                             HUFF_ERR_CORRUPT_STREAM));
 
     /* Non-zero padding bits in last byte */
     archive[archive_len - 1U] = (uint8_t)(archive[archive_len - 1U] | 0x01U);
-    ASSERT_EQ_INT(0, write_buffer_to_file(TEST_HUFF_PATH, archive, archive_len));
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_STREAM,
-                  huff_decompress_file(TEST_HUFF_PATH, TEST_OUT_PATH, NULL));
-    ASSERT_TRUE(!file_exists(TEST_OUT_PATH));
+    ASSERT_EQ_INT(0, expect_decompress_error(archive, archive_len,
+                                             HUFF_ERR_CORRUPT_STREAM));
     archive[archive_len - 1U] = (uint8_t)(archive[archive_len - 1U] & ~0x01U);
 
     /* Trailing extra byte appended */
@@ -266,10 +263,8 @@ static int test_error_and_corruption_cases(void) {
     ASSERT_TRUE(with_extra != NULL);
     memcpy(with_extra, archive, archive_len);
     with_extra[archive_len] = 0x00U;
-    ASSERT_EQ_INT(0, write_buffer_to_file(TEST_HUFF_PATH, with_extra, archive_len + 1U));
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_STREAM,
-                  huff_decompress_file(TEST_HUFF_PATH, TEST_OUT_PATH, NULL));
-    ASSERT_TRUE(!file_exists(TEST_OUT_PATH));
+    ASSERT_EQ_INT(0, expect_decompress_error(with_extra, archive_len + 1U,
+                                             HUFF_ERR_CORRUPT_STREAM));
 
     free(with_extra);
     free(archive);

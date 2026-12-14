@@ -39,7 +39,7 @@ HuffNode *huff_node_create_internal(HuffNode *left, HuffNode *right) {
 }
 
 HuffStatus huff_tree_build(const FreqTable *freq, HuffNode **out_root) {
-    if (freq == NULL || out_root == NULL) {
+    if (out_root == NULL || !freq_is_valid(freq)) {
         return HUFF_ERR_INVALID_ARG;
     }
 
@@ -127,7 +127,7 @@ static HuffStatus generate_codes_dfs(const HuffNode *node, HuffCode *current,
         return HUFF_OK;
     }
     if (current->length >= HUFF_MAX_CODE_BITS) {
-        return HUFF_ERR_CORRUPT_HEADER;
+        return HUFF_ERR_INVALID_ARG;
     }
 
     uint8_t depth = current->length;

@@ -1,4 +1,5 @@
 #include "minheap.h"
+#include <stdint.h>
 #include <stdlib.h>
 
 static bool node_less(const HuffNode *a, const HuffNode *b) {
@@ -46,7 +47,7 @@ static void sift_down(MinHeap *heap, size_t idx) {
 }
 
 MinHeap *minheap_create(size_t capacity) {
-    if (capacity == 0U) {
+    if (capacity == 0U || capacity > SIZE_MAX / sizeof(HuffNode *)) {
         return NULL;
     }
 

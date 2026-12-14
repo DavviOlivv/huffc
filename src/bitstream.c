@@ -46,7 +46,7 @@ HuffStatus bitwriter_write_bit(BitWriter *bw, uint8_t bit) {
 }
 
 HuffStatus bitwriter_write_code(BitWriter *bw, const HuffCode *code) {
-    if (bw == NULL || code == NULL) {
+    if (bw == NULL || bw->fp == NULL || code == NULL) {
         return HUFF_ERR_INVALID_ARG;
     }
     for (uint8_t i = 0U; i < code->length; ++i) {

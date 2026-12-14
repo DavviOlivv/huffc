@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define HUFF_IO_BUF_SIZE 65536U
+#define HUFF_IO_BUF_SIZE 8192U
 
 typedef struct {
     FILE *fp;

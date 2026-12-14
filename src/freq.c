@@ -1,13 +1,33 @@
 #include "freq.h"
 #include <string.h>
 
-#define FREQ_STREAM_BUF_SIZE 65536U
+#define FREQ_STREAM_BUF_SIZE 8192U
 
 void freq_init(FreqTable *table) {
     if (table == NULL) {
         return;
     }
     memset(table, 0, sizeof(*table));
+}
+
+bool freq_is_valid(const FreqTable *table) {
+    if (table == NULL || table->unique_symbols > HUFF_ALPHABET_SIZE) {
+        return false;
+    }
+
+    uint16_t actual_symbols = 0U;
+    uint64_t sum = 0U;
+    for (size_t s = 0U; s < HUFF_ALPHABET_SIZE; ++s) {
+        if (table->counts[s] == 0U) {
+            continue;
+        }
+        if (table->counts[s] > UINT64_MAX - sum) {
+            return false;
+        }
+        sum += table->counts[s];
+        actual_symbols++;
+    }
+    return actual_symbols == table->unique_symbols && sum == table->total_bytes;
 }
 
 HuffStatus freq_count_buffer(FreqTable *table, const uint8_t *data, size_t len) {

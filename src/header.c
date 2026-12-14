@@ -14,7 +14,7 @@ static void write_u64_le(uint8_t *dst, uint64_t val) {
 }
 
 static uint16_t read_u16_le(const uint8_t *src) {
-    return (uint16_t)((uint16_t)src[0] | ((uint16_t)src[1] << 8U));
+    return (uint16_t)((unsigned)src[0] | ((unsigned)src[1] << 8U));
 }
 
 static uint64_t read_u64_le(const uint8_t *src) {
@@ -26,7 +26,7 @@ static uint64_t read_u64_le(const uint8_t *src) {
 }
 
 HuffStatus header_write(FILE *fp, const FreqTable *freq, uint64_t *out_bytes_written) {
-    if (fp == NULL || freq == NULL || freq->unique_symbols > HUFF_ALPHABET_SIZE) {
+    if (fp == NULL || !freq_is_valid(freq)) {
         return HUFF_ERR_INVALID_ARG;
     }
 
@@ -45,8 +45,6 @@ HuffStatus header_write(FILE *fp, const FreqTable *freq, uint64_t *out_bytes_wri
     }
 
     uint64_t total_written = (uint64_t)sizeof(fixed);
-    uint16_t written_symbols = 0U;
-
     for (size_t s = 0U; s < HUFF_ALPHABET_SIZE; ++s) {
         if (freq->counts[s] == 0U) {
             continue;
@@ -58,11 +56,6 @@ HuffStatus header_write(FILE *fp, const FreqTable *freq, uint64_t *out_bytes_wri
             return HUFF_ERR_IO_WRITE;
         }
         total_written += (uint64_t)sizeof(entry);
-        written_symbols++;
-    }
-
-    if (written_symbols != freq->unique_symbols) {
-        return HUFF_ERR_INVALID_ARG;
     }
 
     if (out_bytes_written != NULL) {

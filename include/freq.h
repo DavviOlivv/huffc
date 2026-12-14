@@ -2,6 +2,7 @@
 #define FREQ_H
 
 #include "huff_error.h"
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,6 +16,7 @@ typedef struct {
 } FreqTable;
 
 void freq_init(FreqTable *table);
+bool freq_is_valid(const FreqTable *table);
 HuffStatus freq_count_buffer(FreqTable *table, const uint8_t *data, size_t len);
 HuffStatus freq_count_stream(FreqTable *table, FILE *fp);
 

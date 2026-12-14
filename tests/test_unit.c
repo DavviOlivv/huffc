@@ -77,6 +77,9 @@ static int test_minheap_order_and_tie_break(void) {
 }
 
 static int test_minheap_destroy_frees_remaining_nodes(void) {
+    ASSERT_TRUE(minheap_create(0U) == NULL);
+    ASSERT_TRUE(minheap_create(SIZE_MAX) == NULL);
+
     MinHeap *heap = minheap_create(4U);
     ASSERT_TRUE(heap != NULL);
     HuffNode *a = huff_node_create_leaf('x', 1U);
@@ -122,6 +125,12 @@ static int test_huff_tree_empty_and_single(void) {
     ASSERT_EQ_INT(0, table.codes[(uint8_t)'A'].length);
 
     huff_tree_destroy(root);
+
+    /* Inconsistent FreqTable (unique_symbols mismatch) must be rejected */
+    ft.unique_symbols = 2U;
+    root = NULL;
+    ASSERT_EQ_INT(HUFF_ERR_INVALID_ARG, huff_tree_build(&ft, &root));
+    ASSERT_TRUE(root == NULL);
     return 0;
 }
 
@@ -226,6 +235,28 @@ static int test_bitstream_unaligned_lengths_and_eof(void) {
     }
     ASSERT_EQ_INT(HUFF_ERR_CORRUPT_STREAM, bitreader_verify_eof(&br_trail));
     fclose(fp_trailing);
+
+    /* bitwriter_write_code must reject NULL fp even for 0-length code */
+    BitWriter bw_null;
+    bitwriter_init(&bw_null, NULL);
+    HuffCode empty_code;
+    memset(&empty_code, 0, sizeof(empty_code));
+    ASSERT_EQ_INT(HUFF_ERR_INVALID_ARG, bitwriter_write_code(&bw_null, &empty_code));
+    return 0;
+}
+
+static int expect_header_error(const uint8_t *buf, size_t len, HuffStatus expected) {
+    FILE *fp = tmpfile();
+    ASSERT_TRUE(fp != NULL);
+    if (len > 0U && fwrite(buf, 1U, len, fp) != len) {
+        fclose(fp);
+        return 1;
+    }
+    rewind(fp);
+    FreqTable parsed;
+    HuffStatus actual = header_read(fp, &parsed, NULL);
+    fclose(fp);
+    ASSERT_EQ_INT(expected, actual);
     return 0;
 }
 
@@ -251,57 +282,42 @@ static int test_header_roundtrip_and_validation(void) {
     ASSERT_EQ_INT(0, memcmp(orig.counts, parsed.counts, sizeof(orig.counts)));
     fclose(fp);
 
+    /* Inconsistent FreqTable must fail before writing any bytes */
+    FreqTable bad_ft = orig;
+    bad_ft.unique_symbols++;
+    fp = tmpfile();
+    ASSERT_TRUE(fp != NULL);
+    ASSERT_EQ_INT(HUFF_ERR_INVALID_ARG, header_write(fp, &bad_ft, NULL));
+    ASSERT_EQ_INT(0, ftell(fp));
+    fclose(fp);
+
     /* Bad magic */
-    uint8_t raw[16 + 9];
+    uint8_t raw[16];
     memset(raw, 0, sizeof(raw));
     memcpy(raw, "NOPE", 4U);
     raw[4] = 1U;
-    fp = tmpfile();
-    ASSERT_TRUE(fp != NULL);
-    fwrite(raw, 1U, 16U, fp);
-    rewind(fp);
-    ASSERT_EQ_INT(HUFF_ERR_BAD_MAGIC, header_read(fp, &parsed, NULL));
-    fclose(fp);
+    ASSERT_EQ_INT(0, expect_header_error(raw, sizeof(raw), HUFF_ERR_BAD_MAGIC));
 
     /* Unsupported version */
     memcpy(raw, "HUFF", 4U);
     raw[4] = 99U;
-    fp = tmpfile();
-    ASSERT_TRUE(fp != NULL);
-    fwrite(raw, 1U, 16U, fp);
-    rewind(fp);
-    ASSERT_EQ_INT(HUFF_ERR_UNSUPPORTED_VERSION, header_read(fp, &parsed, NULL));
-    fclose(fp);
+    ASSERT_EQ_INT(0, expect_header_error(raw, sizeof(raw), HUFF_ERR_UNSUPPORTED_VERSION));
 
     /* Non-zero flags */
     raw[4] = 1U;
     raw[5] = 1U;
-    fp = tmpfile();
-    ASSERT_TRUE(fp != NULL);
-    fwrite(raw, 1U, 16U, fp);
-    rewind(fp);
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_HEADER, header_read(fp, &parsed, NULL));
-    fclose(fp);
+    ASSERT_EQ_INT(0, expect_header_error(raw, sizeof(raw), HUFF_ERR_CORRUPT_HEADER));
 
     /* symbol_count > 256 */
     raw[5] = 0U;
     raw[6] = 0x01U;
     raw[7] = 0x01U; /* 257 LE */
     raw[8] = 1U;
-    fp = tmpfile();
-    ASSERT_TRUE(fp != NULL);
-    fwrite(raw, 1U, 16U, fp);
-    rewind(fp);
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_HEADER, header_read(fp, &parsed, NULL));
-    fclose(fp);
+    ASSERT_EQ_INT(0, expect_header_error(raw, sizeof(raw), HUFF_ERR_CORRUPT_HEADER));
 
     /* Truncated fixed header */
-    fp = tmpfile();
-    ASSERT_TRUE(fp != NULL);
-    fwrite("HUFF", 1U, 4U, fp);
-    rewind(fp);
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_HEADER, header_read(fp, &parsed, NULL));
-    fclose(fp);
+    ASSERT_EQ_INT(0, expect_header_error((const uint8_t *)"HUFF", 4U,
+                                         HUFF_ERR_CORRUPT_HEADER));
 
     /* Duplicate symbol / zero-freq / sum mismatch */
     uint8_t dup_buf[16 + 18];
@@ -314,31 +330,19 @@ static int test_header_roundtrip_and_validation(void) {
     dup_buf[17] = 5U;
     dup_buf[25] = 'A'; /* duplicate symbol */
     dup_buf[26] = 5U;
-    fp = tmpfile();
-    ASSERT_TRUE(fp != NULL);
-    fwrite(dup_buf, 1U, sizeof(dup_buf), fp);
-    rewind(fp);
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_HEADER, header_read(fp, &parsed, NULL));
-    fclose(fp);
+    ASSERT_EQ_INT(0, expect_header_error(dup_buf, sizeof(dup_buf),
+                                         HUFF_ERR_CORRUPT_HEADER));
 
     /* Zero frequency entry */
     dup_buf[25] = 'B';
     dup_buf[26] = 0U;
-    fp = tmpfile();
-    ASSERT_TRUE(fp != NULL);
-    fwrite(dup_buf, 1U, sizeof(dup_buf), fp);
-    rewind(fp);
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_HEADER, header_read(fp, &parsed, NULL));
-    fclose(fp);
+    ASSERT_EQ_INT(0, expect_header_error(dup_buf, sizeof(dup_buf),
+                                         HUFF_ERR_CORRUPT_HEADER));
 
     /* Sum != original_size */
     dup_buf[26] = 4U; /* 5 + 4 != 10 */
-    fp = tmpfile();
-    ASSERT_TRUE(fp != NULL);
-    fwrite(dup_buf, 1U, sizeof(dup_buf), fp);
-    rewind(fp);
-    ASSERT_EQ_INT(HUFF_ERR_CORRUPT_HEADER, header_read(fp, &parsed, NULL));
-    fclose(fp);
+    ASSERT_EQ_INT(0, expect_header_error(dup_buf, sizeof(dup_buf),
+                                         HUFF_ERR_CORRUPT_HEADER));
 
     return 0;
 }

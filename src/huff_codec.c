@@ -14,10 +14,7 @@ static bool validate_paths(const char *input_path, const char *output_path) {
     if (input_path[0] == '\0' || output_path[0] == '\0') {
         return false;
     }
-    if (strcmp(input_path, output_path) == 0) {
-        return false;
-    }
-    return true;
+    return strcmp(input_path, output_path) != 0;
 }
 
 static HuffStatus write_all(FILE *fp, const uint8_t *buf, size_t len) {
@@ -29,6 +26,104 @@ static HuffStatus write_all(FILE *fp, const uint8_t *buf, size_t len) {
         return HUFF_ERR_IO_WRITE;
     }
     return HUFF_OK;
+}
+
+static HuffStatus encode_stream(FILE *in, FILE *out, const HuffCodeTable *codes,
+                                uint64_t expected_bytes,
+                                uint64_t *out_payload_bytes) {
+    BitWriter bw;
+    bitwriter_init(&bw, out);
+
+    uint8_t in_buf[HUFF_IO_BUF_SIZE];
+    uint64_t encoded_bytes = 0U;
+
+    for (;;) {
+        size_t nread = fread(in_buf, 1U, sizeof(in_buf), in);
+        if (nread > 0U) {
+            if ((uint64_t)nread > expected_bytes - encoded_bytes) {
+                return HUFF_ERR_IO_READ;
+            }
+            for (size_t i = 0U; i < nread; ++i) {
+                const HuffCode *code = &codes->codes[in_buf[i]];
+                if (code->length == 0U) {
+                    return HUFF_ERR_IO_READ;
+                }
+                HuffStatus st = bitwriter_write_code(&bw, code);
+                if (st != HUFF_OK) {
+                    return st;
+                }
+            }
+            encoded_bytes += (uint64_t)nread;
+        }
+        if (nread < sizeof(in_buf)) {
+            if (ferror(in)) {
+                return HUFF_ERR_IO_READ;
+            }
+            break;
+        }
+    }
+
+    if (encoded_bytes != expected_bytes) {
+        return HUFF_ERR_IO_READ;
+    }
+
+    HuffStatus st = bitwriter_flush(&bw);
+    if (st != HUFF_OK) {
+        return st;
+    }
+
+    *out_payload_bytes = bw.bytes_written;
+    return HUFF_OK;
+}
+
+static HuffStatus decode_single_symbol(FILE *out, uint8_t symbol, uint64_t count) {
+    uint8_t out_buf[HUFF_IO_BUF_SIZE];
+    memset(out_buf, symbol, sizeof(out_buf));
+
+    uint64_t remaining = count;
+    while (remaining > 0U) {
+        size_t chunk = (remaining > (uint64_t)sizeof(out_buf))
+                           ? sizeof(out_buf)
+                           : (size_t)remaining;
+        HuffStatus st = write_all(out, out_buf, chunk);
+        if (st != HUFF_OK) {
+            return st;
+        }
+        remaining -= (uint64_t)chunk;
+    }
+    return HUFF_OK;
+}
+
+static HuffStatus decode_stream(BitReader *br, FILE *out, const HuffNode *root,
+                                uint64_t total_bytes) {
+    uint8_t out_buf[HUFF_IO_BUF_SIZE];
+    size_t out_pos = 0U;
+
+    for (uint64_t decoded = 0U; decoded < total_bytes; ++decoded) {
+        const HuffNode *node = root;
+        while (!node->is_leaf) {
+            uint8_t bit = 0U;
+            HuffStatus st = bitreader_read_bit(br, &bit);
+            if (st != HUFF_OK) {
+                return st;
+            }
+            node = (bit == 0U) ? node->left : node->right;
+            if (node == NULL) {
+                return HUFF_ERR_CORRUPT_STREAM;
+            }
+        }
+
+        out_buf[out_pos++] = node->symbol;
+        if (out_pos == sizeof(out_buf)) {
+            HuffStatus st = write_all(out, out_buf, out_pos);
+            if (st != HUFF_OK) {
+                return st;
+            }
+            out_pos = 0U;
+        }
+    }
+
+    return write_all(out, out_buf, out_pos);
 }
 
 HuffStatus huff_compress_file(const char *input_path, const char *output_path,
@@ -87,34 +182,10 @@ HuffStatus huff_compress_file(const char *input_path, const char *output_path,
 
     uint64_t payload_bytes = 0U;
     if (freq.unique_symbols > 1U) {
-        BitWriter bw;
-        bitwriter_init(&bw, out);
-
-        uint8_t in_buf[HUFF_IO_BUF_SIZE];
-        for (;;) {
-            size_t nread = fread(in_buf, 1U, sizeof(in_buf), in);
-            if (nread > 0U) {
-                for (size_t i = 0U; i < nread; ++i) {
-                    status = bitwriter_write_code(&bw, &codes.codes[in_buf[i]]);
-                    if (status != HUFF_OK) {
-                        goto cleanup;
-                    }
-                }
-            }
-            if (nread < sizeof(in_buf)) {
-                if (ferror(in)) {
-                    status = HUFF_ERR_IO_READ;
-                    goto cleanup;
-                }
-                break;
-            }
-        }
-
-        status = bitwriter_flush(&bw);
+        status = encode_stream(in, out, &codes, freq.total_bytes, &payload_bytes);
         if (status != HUFF_OK) {
             goto cleanup;
         }
-        payload_bytes = bw.bytes_written;
     }
 
     if (fclose(out) != 0) {
@@ -183,80 +254,30 @@ HuffStatus huff_decompress_file(const char *input_path, const char *output_path,
     BitReader br;
     bitreader_init(&br, in);
 
-    if (freq.total_bytes == 0U) {
-        status = bitreader_verify_eof(&br);
-        if (status != HUFF_OK) {
-            goto cleanup;
-        }
-    } else if (freq.unique_symbols == 1U) {
+    if (freq.unique_symbols == 1U) {
         if (root == NULL || !root->is_leaf) {
             status = HUFF_ERR_CORRUPT_HEADER;
             goto cleanup;
         }
         status = bitreader_verify_eof(&br);
-        if (status != HUFF_OK) {
-            goto cleanup;
+        if (status == HUFF_OK) {
+            status = decode_single_symbol(out, root->symbol, freq.total_bytes);
         }
-
-        uint8_t out_buf[HUFF_IO_BUF_SIZE];
-        memset(out_buf, root->symbol, sizeof(out_buf));
-
-        uint64_t remaining = freq.total_bytes;
-        while (remaining > 0U) {
-            size_t chunk = (remaining > (uint64_t)sizeof(out_buf))
-                               ? sizeof(out_buf)
-                               : (size_t)remaining;
-            status = write_all(out, out_buf, chunk);
-            if (status != HUFF_OK) {
-                goto cleanup;
-            }
-            remaining -= (uint64_t)chunk;
-        }
-    } else {
+    } else if (freq.total_bytes > 0U) {
         if (root == NULL) {
             status = HUFF_ERR_CORRUPT_HEADER;
             goto cleanup;
         }
-
-        uint8_t out_buf[HUFF_IO_BUF_SIZE];
-        size_t out_pos = 0U;
-
-        for (uint64_t decoded = 0U; decoded < freq.total_bytes; ++decoded) {
-            const HuffNode *node = root;
-            while (!node->is_leaf) {
-                uint8_t bit = 0U;
-                status = bitreader_read_bit(&br, &bit);
-                if (status != HUFF_OK) {
-                    goto cleanup;
-                }
-                node = (bit == 0U) ? node->left : node->right;
-                if (node == NULL) {
-                    status = HUFF_ERR_CORRUPT_STREAM;
-                    goto cleanup;
-                }
-            }
-
-            out_buf[out_pos++] = node->symbol;
-            if (out_pos == sizeof(out_buf)) {
-                status = write_all(out, out_buf, out_pos);
-                if (status != HUFF_OK) {
-                    goto cleanup;
-                }
-                out_pos = 0U;
-            }
+        status = decode_stream(&br, out, root, freq.total_bytes);
+        if (status == HUFF_OK) {
+            status = bitreader_verify_eof(&br);
         }
-
-        if (out_pos > 0U) {
-            status = write_all(out, out_buf, out_pos);
-            if (status != HUFF_OK) {
-                goto cleanup;
-            }
-        }
-
+    } else {
         status = bitreader_verify_eof(&br);
-        if (status != HUFF_OK) {
-            goto cleanup;
-        }
+    }
+
+    if (status != HUFF_OK) {
+        goto cleanup;
     }
 
     if (fclose(out) != 0) {
